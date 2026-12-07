@@ -179,6 +179,10 @@ test('remaining balance for boost', async () => {
   assert.match((await call('a', 'GET', '/')).text, /Remaining balance for boost[\s\S]*Boost total price not set/);
   assert.match((await call('a', 'POST', '/boost/deposit', { total: 'abc' })).loc, /err=/);
   assert.match((await call('a', 'POST', '/boost/deposit', { total: '1000' })).loc, /ok=/);
+  assert.equal((await call('s', 'POST', '/boost/deposit', { total: '5' })).status, 403, 'staff cannot deposit');
+  assert.doesNotMatch((await call('s', 'GET', '/')).text, /\(manage\)/);
+  assert.doesNotMatch((await call('s', 'GET', '/boost')).text, /Deposit boost money/);
+  assert.match((await call('a', 'GET', '/')).text, /\(manage\)/);
   const spent = (await app.db.prepare('SELECT coalesce(sum(amount_cents),0) t FROM boost_spends').get()).t;
   const exp = '$' + ((100000 - spent) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 });
   const home = (await call('a', 'GET', '/')).text;

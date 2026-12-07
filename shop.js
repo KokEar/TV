@@ -141,13 +141,13 @@ export function createApp(dbPath, authToken) {
       <div class="card" style="margin:0"><div class="mut">${tr("Total paid amount")}</div><div style="font-size:24px;font-weight:700;color:var(--ok)">${money(agg.paid)}</div></div>
       ${boost == null ? '' : html`<div class="card" style="margin:0"><div class="mut">${tr("Boost spending")}</div><div style="font-size:24px;font-weight:700;color:var(--bad)">${money(boost)}</div></div>
       <div class="card" style="margin:0"><div class="mut">${tr("Monthly profit")} (${thisMonth()})</div><div style="font-size:24px;font-weight:700;color:${mp < 0 ? 'var(--bad)' : 'var(--ok)'}">${money(mp)}</div><div class="mut" style="font-size:12px">${tr("paid sales − boost spending")}</div></div>
-      <div class="card" style="margin:0"><div class="mut">${tr("Remaining balance for boost")} <a href="/boost">${tr("(manage)")}</a></div>${remaining == null
+      <div class="card" style="margin:0"><div class="mut">${tr("Remaining balance for boost")} ${c.user.role === 'admin' ? html`<a href="/boost">${tr("(manage)")}</a>` : ''}</div>${remaining == null
         ? html`<div style="font-size:24px;font-weight:700;color:var(--mut)">—</div><div class="mut" style="font-size:12px">${tr("Boost total price not set")}</div>`
         : html`<div style="font-size:24px;font-weight:700;color:${remaining < 0 ? 'var(--bad)' : 'var(--ok)'}">${money(remaining)}</div><div class="mut" style="font-size:12px">${tr("Boost total price")} ${money(bt)} − ${tr("Boost spending")}</div>`}</div>`}
     </div>
     <form class="card inline"><div><label>${tr("Search (customer, phone, sale #, serial)")}</label><input name="q" value="${f.q}"></div>
     <div>${rangePicker(f.from, f.to)}</div>
-    <button>${tr("Filter")}</button><a class="btn sec" href="/">${tr("Reset")}</a></form>
+    <button>${tr("Apply")}</button><a class="btn sec" href="/">${tr("Clear")}</a></form>
     <div class="card tw"><table><tr><th>#</th><th>${tr("Date")}</th><th>${tr("Customer")}</th><th>${tr("Items")}</th><th class="n">${tr("Total")}</th><th>${tr("Status")}</th><th>${tr("By")}</th></tr>
     ${rows.map((s) => html`<tr class="${s.voided_at ? 'void' : ''}"><td><a href="/sales/${s.id}">${s.id}</a></td><td>${s.created_at.slice(0, 16)}</td>
       <td>${s.cname}<div class="mut">${s.phone}</div></td><td>${s.items}</td><td class="n">${money(s.total_cents)}</td><td>${payTag(s)}</td><td>${s.username}</td></tr>`)}
@@ -332,9 +332,9 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     const bt = await boostTotal();
     page(c, tr('Boost management'), html`<script>function boostEdit(b,on){var r=b.closest('tr');r.querySelectorAll('.bview').forEach(function(e){e.hidden=on});var f=r.querySelector('.bedit');f.hidden=!on;f.style.display=on?'flex':'none';if(on)f.amount.focus()}</script><h1>${tr("Boost management")}</h1>
     <div class="card inline"><div><label>${tr("Date")}</label><input type="date" name="date" form="boostform" value="${new Date().toLocaleDateString('en-CA', { timeZone: TZ })}" required></div></div>
-    <form method="post" action="/boost/deposit" class="card bform"><label>${tr("Deposit boost money ($)")}</label>
+    ${c.user.role === 'admin' ? html`    <form method="post" action="/boost/deposit" class="card bform"><label>${tr("Deposit boost money ($)")}</label>
     <div class="row"><input name="total" inputmode="decimal" placeholder="0.00" required><button>${tr("Deposit")}</button></div>
-    <div class="sum">${bt == null ? tr("No boost money deposited yet.") : html`${tr("Total deposited")}: <b>${money(bt)}</b> · ${tr("Remaining balance for boost")}: <b>${money(bt - total)}</b>`}</div></form>
+    <div class="sum">${bt == null ? tr("No boost money deposited yet.") : html`${tr("Total deposited")}: <b>${money(bt)}</b> · ${tr("Remaining balance for boost")}: <b>${money(bt - total)}</b>`}</div></form>` : html`<div class="card bform"><div class="sum">${bt == null ? tr("No boost money deposited yet.") : html`${tr("Total deposited")}: <b>${money(bt)}</b> · ${tr("Remaining balance for boost")}: <b>${money(bt - total)}</b>`}</div></div>`}
     <form method="post" id="boostform" class="card bform"><label>${tr("Boost price ($)")}</label>
     <div class="row"><input name="amount" inputmode="decimal" placeholder="0.00" required><button>${tr("Boost")}</button></div></form>
     <div class="card tw"><table><tr><th>${tr("Date")}</th><th class="n">${tr("Amount")}</th><th>${tr("By")}</th><th></th></tr>
@@ -351,6 +351,7 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     redirect(c.res, flashTo('/boost', tr(tr('Boost spending added.'))));
   });
   route('POST', '/boost/deposit', async (c) => {
+    if (c.user.role !== 'admin') return send(c.res, 403, layout({ title: tr('Forbidden'), user: c.user, body: html`<h1>${tr("Admins only")}</h1>` }));
     const raw_ = (c.body.get('total') || '').trim();
     if (raw_ === '') return redirect(c.res, flashTo('/boost', tr('Invalid price.'), true));
     const v = parseMoney(raw_);
