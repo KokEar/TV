@@ -1,9 +1,7 @@
 // Vercel entry point: every request is rewritten here (see vercel.json) and handled by the same app as `npm start`.
 // Startup/database errors are shown on the page (not just in the logs) so a misconfigured deployment is easy to diagnose.
-import { createApp } from '../app.js';
-
 let app, startupError;
-try { app = createApp(process.env.TURSO_DATABASE_URL, process.env.TURSO_AUTH_TOKEN); }
+try { app = (await import('../app.js')).createApp(process.env.TURSO_DATABASE_URL, process.env.TURSO_AUTH_TOKEN); }
 catch (e) { startupError = e; }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

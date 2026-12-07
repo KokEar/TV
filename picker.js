@@ -1,8 +1,7 @@
-import { readFileSync } from 'node:fs';
+import CLIENT from './picker.client.js';
 import { html, raw } from './views.js';
 import { tr, getLang } from './i18n.js';
 
-const CLIENT = readFileSync(new URL('./picker.client.js', import.meta.url), 'utf8');
 
 const CSS = `
 .rp-btn{background:#fff;color:var(--ink);border:1px solid #cbd1db;width:100%;text-align:left;padding:8px 10px}

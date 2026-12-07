@@ -1,4 +1,5 @@
-// Date-range picker: preset list + two-month calendar. Progressive: falls back to nothing
+// Browser-side date-range picker, kept as a JS string so it is bundled with the server (no runtime file reads).
+export default String.raw`// Date-range picker: preset list + two-month calendar. Progressive: falls back to nothing
 // if JS is off (the hidden from/to inputs still carry the current filter).
 (function () {
   const root = document.getElementById('rp');
@@ -108,4 +109,4 @@
     }
     render();
   });
-})();
+})();`;
