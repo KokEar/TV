@@ -58,7 +58,8 @@ export function openDb(url, authToken) {
   const target = remote || url.startsWith('file:') ? url : 'file:' + url;
   let client;
   const ready = (async () => {
-    const { createClient } = await import(remote ? '@libsql/client/web' : '@libsql/client');
+    // Literal specifiers so serverless bundlers can trace them.
+    const { createClient } = remote ? await import('@libsql/client/web') : await import('@libsql/client');
     client = createClient({ url: target, authToken });
     if (!remote) await client.execute('PRAGMA foreign_keys=ON');
     const has = async (n) => (await client.execute({ sql: "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", args: [n] })).rows.length > 0;
