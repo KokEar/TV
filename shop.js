@@ -96,7 +96,7 @@ export function createApp(dbPath, authToken) {
     const id = Number((await db.prepare("INSERT INTO users(username,pass_hash,role) VALUES(?,?,'admin')").run(u, hashPassword(p))).lastInsertRowid);
     redirect(c.res, '/', await startSession(c.res, id));
   });
-  route('GET', '/login', async (c) => await needsSetup() ? redirect(c.res, '/setup') : page(c, tr('Log in'), html`<div class="card" style="max-width:380px;margin:auto"><h1>${tr("Log in")}</h1>
+  route('GET', '/login', async (c) => await needsSetup() ? redirect(c.res, '/setup') : c.user ? redirect(c.res, '/') : page(c, tr('Log in'), html`<div class="card" style="max-width:380px;margin:auto"><h1>${tr("Log in")}</h1>
     <form method="post"><label>${tr("Username")}</label><input name="username" required autofocus autocomplete="username"><label>${tr("Password")}</label><input type="password" name="password" required autocomplete="current-password"><br><br><button>${tr("Log in")}</button></form></div>`));
   route('POST', '/login', async (c) => {
     const ip = (c.req.headers['x-forwarded-for'] || '').split(',')[0].trim() || c.req.socket.remoteAddress, a = attempts.get(ip);
