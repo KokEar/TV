@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createApp } from './app.js';
+import { createApp } from './shop.js';
 import { parseMoney, createSale, voidSale, ValidationError } from './db.js';
 
 let dir, app, base;
@@ -118,7 +118,7 @@ test('khmer default, english toggle, every tr() key has a translation', async ()
   const { readFileSync } = await import('node:fs');
   const { KM } = await import('./km.js');
   const missing = new Set();
-  for (const f of ['app.js', 'views.js', 'db.js']) {
+  for (const f of ['shop.js', 'views.js', 'db.js']) {
     const src = readFileSync(new URL('./' + f, import.meta.url), 'utf8');
     for (const m of src.matchAll(/\btr\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")/g)) { const k = (m[1] ?? m[2]).replace(/\\'/g, "'"); if (!(k in KM)) missing.add(f + ': ' + k); }
   }

@@ -16,7 +16,7 @@ const fail = (res, e) => {
 export default async function handler(req, res) {
   try {
     if (!app) {
-      const { createApp } = await import('../app.js');
+      const { createApp } = await import('../shop.js');
       app = createApp(process.env.TURSO_DATABASE_URL, process.env.TURSO_AUTH_TOKEN);
     }
     await app.db.ready;
