@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { KM } from './km.js';
 
 const als = new AsyncLocalStorage();
-export const DEFAULT_LANG = 'km';
+export const DEFAULT_LANG = 'en';
 export const runWithLang = (lang, fn) => als.run(lang, fn);
 export const getLang = () => als.getStore() || DEFAULT_LANG;
 

@@ -9,7 +9,7 @@ import { parseMoney, createSale, voidSale, ValidationError } from './db.js';
 let dir, app, base;
 const jar = {};
 const call = async (who, method, path, form, opts = {}) => {
-  const r = await fetch(base + path, { method, redirect: 'manual', headers: { cookie: (jar[who] || '') + (opts.km ? '' : '; lang=en'), 'content-type': 'application/x-www-form-urlencoded' }, body: form ? new URLSearchParams(form) : undefined });
+  const r = await fetch(base + path, { method, redirect: 'manual', headers: { cookie: (jar[who] || '') + (opts.km ? '; lang=km' : '; lang=en'), 'content-type': 'application/x-www-form-urlencoded' }, body: form ? new URLSearchParams(form) : undefined });
   const sc = r.headers.get('set-cookie'); if (sc) jar[who] = sc.split(';')[0];
   return { status: r.status, loc: r.headers.get('location'), text: await r.text() };
 };

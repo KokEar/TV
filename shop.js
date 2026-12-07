@@ -424,7 +424,8 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
 
   // ---------- dispatcher ----------
   const server = http.createServer((req, res) => {
-    const lang = cookie(req, 'lang') === 'en' ? 'en' : DEFAULT_LANG;
+    const lc = cookie(req, 'lang');
+    const lang = lc === 'en' || lc === 'km' ? lc : DEFAULT_LANG;
     runWithLang(lang, () => handle(req, res));
   });
   const handle = async (req, res) => {
