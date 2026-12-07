@@ -44,7 +44,7 @@ export function layout({ title, user, body, flash }) {
 <title>${title} · ${tr('TV Sales')}</title><style>${raw(CSS)}</style></head><body>
 <header><b>📺 ${tr('TV Sales')}</b>${user ? html`<nav>
 <a href="/">${tr('Sales')}</a><a href="/sales/new">${tr('+ New sale')}</a>
-${user.role === 'admin' ? html`<a href="/reports">${tr('Reports')}</a><a href="/boost">${tr('Boost')}</a><a href="/catalog">${tr('Catalog')}</a><a href="/users">${tr('Users')}</a><a href="/export.csv">CSV</a>` : ''}</nav>` : ''}
+${user ? html`<a href="/reports">${tr('Reports')}</a><a href="/boost">${tr('Boost')}</a><a href="/catalog">${tr('Catalog')}</a><a href="/users">${tr('Users')}</a><a href="/export.csv">CSV</a>` : ''}</nav>` : ''}
 <span class="sp"></span><div class="hr">${user ? html`<span class="who">${user.username} (${tr(user.role)})</span>` : ''}
 <a href="/lang?set=${other}">${other === 'en' ? 'English' : 'ខ្មែរ'}</a>
 ${user ? html`<form method="post" action="/logout" style="margin:0"><button class="sec" style="padding:4px 10px">${tr('Log out')}</button></form>` : ''}</div></header>

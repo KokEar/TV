@@ -132,9 +132,9 @@ export function createApp(dbPath, authToken) {
       FROM sales s JOIN customers c ON c.id=s.customer_id ${f.where ? f.where + ' AND' : 'WHERE'} s.voided_at IS NULL`).get(...f.args);
     const bw = [], ba = [];
     if (f.from) { bw.push('spent_on>=?'); ba.push(f.from); } if (f.to) { bw.push('spent_on<=?'); ba.push(f.to); }
-    const boost = c.user.role === 'admin' ? (await db.prepare(`SELECT coalesce(sum(amount_cents),0) t FROM boost_spends ${bw.length ? 'WHERE ' + bw.join(' AND ') : ''}`).get(...ba)).t : null;
-    const bt = c.user.role === 'admin' ? await boostTotal() : null, remaining = bt == null ? null : bt - await boostSpentAll();
-    const mp = c.user.role === 'admin' ? ((await monthlyFigures()).find((x) => x.m === thisMonth())?.profit ?? 0) : null;
+    const boost = c.user ? (await db.prepare(`SELECT coalesce(sum(amount_cents),0) t FROM boost_spends ${bw.length ? 'WHERE ' + bw.join(' AND ') : ''}`).get(...ba)).t : null;
+    const bt = c.user ? await boostTotal() : null, remaining = bt == null ? null : bt - await boostSpentAll();
+    const mp = c.user ? ((await monthlyFigures()).find((x) => x.m === thisMonth())?.profit ?? 0) : null;
     page(c, tr('Sales'), html`<h1>${tr("Sales")}</h1>
     <div class="row" style="margin-bottom:16px">
       <div class="card" style="margin:0"><div class="mut">${tr("Total sales amount")}</div><div style="font-size:24px;font-weight:700">${money(agg.t)}</div></div>
@@ -160,7 +160,7 @@ export function createApp(dbPath, authToken) {
   async function saleForm(c, form = {}, error) {
     const tvs = (await tvList()).map((t) => ({ id: t.id, label: tvLabel(t), price: (t.price_cents / 100).toFixed(2) }));
     const init = JSON.stringify({ tvs, lines: form.lines || [{}] }).replace(/</g, '\\u003c');
-    page(c, tr('New sale'), html`<h1>${tr("New sale")}</h1>${tvs.length ? '' : html`<div class="err">${tr('The catalog is empty.')} ${c.user.role === 'admin' ? html`<a href="/catalog">${tr("Add TV models first.")}</a>` : tr(tr('Ask an admin to add TV models.'))}</div>`}
+    page(c, tr('New sale'), html`<h1>${tr("New sale")}</h1>${tvs.length ? '' : html`<div class="err">${tr('The catalog is empty.')} ${c.user ? html`<a href="/catalog">${tr("Add TV models first.")}</a>` : tr(tr('Ask an admin to add TV models.'))}</div>`}
     <style>.cb{position:relative}.cb-list{position:absolute;left:0;right:0;top:100%;z-index:30;background:#fff;border:1px solid #cbd1db;border-radius:8px;max-height:240px;overflow:auto;box-shadow:0 8px 24px rgba(16,24,40,.15);margin-top:2px}.cb-o{padding:8px 10px;cursor:pointer}.cb-o.on,.cb-o:hover{background:#e8efff}.cb-none{padding:8px 10px;color:var(--mut)}</style>
     <form method="post" id="f">
     <div class="card"><h2>${tr("Customer")}</h2><div class="row">
@@ -255,12 +255,12 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     <div class="card">${itemsTable(s)}</div>
     ${s.voided_at ? html`<div class="err"><b>${tr("Voided")}</b> ${s.voided_at} ${tr("by")} ${s.vname}. ${tr("Reason:")} ${s.void_reason}</div>` : ''}
     <a class="btn" href="/">${tr("Home")}</a> <a class="btn sec" href="/sales/${s.id}/receipt">${tr("Receipt")}</a>
-    ${c.user.role === 'admin' && !s.voided_at ? html`<form method="post" action="/sales/${s.id}/void" class="card inline" style="margin-top:16px"><div><label>${tr("Void reason (required)")}</label><input name="reason" required></div><button class="bad" onclick="return confirm(${JSON.stringify(tr('Void this sale? This cannot be undone.'))})">${tr("Void sale")}</button></form>` : ''}`);
+    ${c.user && !s.voided_at ? html`<form method="post" action="/sales/${s.id}/void" class="card inline" style="margin-top:16px"><div><label>${tr("Void reason (required)")}</label><input name="reason" required></div><button class="bad" onclick="return confirm(${JSON.stringify(tr('Void this sale? This cannot be undone.'))})">${tr("Void sale")}</button></form>` : ''}`);
   }, 'any');
   route('POST', '/sales/:id/void', async (c) => {
     try { await voidSale(db, parseInt(c.params.id), c.user.id, c.body.get('reason')); redirect(c.res, flashTo(`/sales/${c.params.id}`, tr(tr('Sale voided.')))); }
     catch (e) { if (e instanceof ValidationError) return redirect(c.res, flashErr(`/sales/${c.params.id}`, e)); throw e; }
-  }, 'admin');
+  });
   route('GET', '/sales/:id/receipt', async (c) => {
     const s = await loadSale(c.params.id); if (!s) return notFound(c);
     const subtotal = s.items.reduce((t, it) => t + it.qty * it.unit_cents, 0), disc = s.items.reduce((t, it) => t + it.discount_cents, 0);
@@ -312,7 +312,7 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     ${top.map((r) => html`<tr><td>${r.label}</td><td class="n">${r.q}</td><td class="n">${money(r.t)}</td></tr>`)}</table></div></div>
     <div class="card"><h2>${tr("Monthly totals (last 12)")}</h2><p class="mut" style="margin-top:0">${tr("Profit = paid sales − boost spending. TV purchase cost is not recorded, so it is not deducted.")}</p><div class="tw"><table><tr><th>${tr("Month")}</th><th class="n">${tr("Sales")}</th><th class="n">${tr("Total")}</th><th class="n">${tr("Paid")}</th><th class="n">${tr("Boost")}</th><th class="n">${tr("Profit")}</th></tr>
     ${monthly.map((r) => html`<tr><td><a href="/reports?from=${monthRange(r.m)[0]}&to=${monthRange(r.m)[1]}">${r.m}</a></td><td class="n">${r.n}</td><td class="n">${money(r.sales)}</td><td class="n">${money(r.paid)}</td><td class="n">${money(r.boost)}</td><td class="n"><b>${money(r.profit)}</b></td></tr>`)}</table></div></div>`);
-  }, 'admin');
+  });
 
   route('GET', '/export.csv', async (c) => {
     const f = filterSales(c.url);
@@ -323,7 +323,7 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     const out = [['sale_id', 'date', 'customer', 'phone', 'item', 'qty', 'unit_price', 'discount', 'line_total', 'serials', 'method', 'paid', 'void', 'void_reason', 'staff']].concat(
       rows.map((r) => [r.id, r.created_at, r.name, r.phone, r.label, r.qty, (r.unit_cents / 100).toFixed(2), (r.discount_cents / 100).toFixed(2), (lineTotal(r) / 100).toFixed(2), r.serials, r.method, r.paid ? 'yes' : 'no', r.voided_at ? 'VOID' : '', r.void_reason, r.username]));
     send(c.res, 200, out.map((r) => r.map(cell).join(',')).join('\r\n'), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="sales.csv"' });
-  }, 'admin');
+  });
 
   // ---------- boost spending ----------
   route('GET', '/boost', async (c) => {
@@ -343,13 +343,13 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
       <td>${r.username}</td><td class="n"><button type="button" class="bview" onclick="boostEdit(this,true)">${tr("Edit")}</button></td></tr>`)}
     <tr><td><b>${tr("Total boost spending")}</b></td><td class="n"><b>${money(total)}</b></td><td></td><td></td></tr></table>
     ${rows.length ? '' : html`<p class="mut">${tr("No boost spending yet.")}</p>`}</div>`);
-  }, 'admin');
+  });
   route('POST', '/boost', async (c) => {
     const amt = parseMoney(c.body.get('amount')), date = c.body.get('date') || '';
     if (amt == null || !/^\d{4}-\d\d-\d\d$/.test(date)) return redirect(c.res, flashTo('/boost', tr(tr('Enter a date and a valid price.')), true));
     await db.prepare('INSERT INTO boost_spends(spent_on,note,amount_cents,user_id) VALUES(?,?,?,?)').run(date, (c.body.get('note') || '').trim().slice(0, 200), amt, c.user.id);
     redirect(c.res, flashTo('/boost', tr(tr('Boost spending added.'))));
-  }, 'admin');
+  });
   route('POST', '/boost/deposit', async (c) => {
     const raw_ = (c.body.get('total') || '').trim();
     if (raw_ === '') return redirect(c.res, flashTo('/boost', tr('Invalid price.'), true));
@@ -358,13 +358,13 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     // Entered amount is added to the existing boost total (top-up), raising the remaining balance.
     await db.prepare("INSERT INTO settings(key,value) VALUES('boost_total_cents',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String((await boostTotal() || 0) + v));
     redirect(c.res, flashTo('/boost', tr('Deposited.')));
-  }, 'admin');
+  });
   route('POST', '/boost/:id', async (c) => {
     const amt = parseMoney(c.body.get('amount'));
     if (amt == null) return redirect(c.res, flashTo('/boost', tr('Invalid price.'), true));
     await db.prepare('UPDATE boost_spends SET amount_cents=? WHERE id=?').run(amt, c.params.id);
     redirect(c.res, flashTo('/boost', tr('Saved.')));
-  }, 'admin');
+  });
 
   // ---------- catalog ----------
   route('GET', '/catalog', async (c) => {
@@ -377,19 +377,19 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
       <td><input form="c${t.id}" name="price" value="${(t.price_cents / 100).toFixed(2)}" style="width:110px"></td>
       <td><select form="c${t.id}" name="active" style="width:90px"><option value="1" ${t.active ? raw('selected') : ''}>${tr("yes")}</option><option value="0" ${t.active ? '' : raw('selected')}>${tr("no")}</option></select></td>
       <td><button form="c${t.id}" class="sec">${tr("Save")}</button></td></tr>`)}</table>${tvs.map((t) => html`<form id="c${t.id}" method="post" action="/catalog/${t.id}"></form>`)}</div>`);
-  }, 'admin');
+  });
   route('POST', '/catalog', async (c) => {
     const price = parseMoney(c.body.get('price')), size = parseInt(c.body.get('size')), brand = c.body.get('brand')?.trim(), model = (c.body.get('model') || '').trim();
     if (price == null || !size || !brand) return redirect(c.res, flashTo('/catalog', tr(tr('Brand, size and a valid price are required.')), true));
     await db.prepare('INSERT INTO tvs(brand,model,size_inch,price_cents) VALUES(?,?,?,?)').run(brand, model, size, price);
     redirect(c.res, flashTo('/catalog', tr(tr('Model added.'))));
-  }, 'admin');
+  });
   route('POST', '/catalog/:id', async (c) => {
     const price = parseMoney(c.body.get('price'));
     if (price == null) return redirect(c.res, flashTo('/catalog', tr(tr('Invalid price.')), true));
     await db.prepare('UPDATE tvs SET price_cents=?, active=? WHERE id=?').run(price, c.body.get('active') === '0' ? 0 : 1, c.params.id);
     redirect(c.res, flashTo('/catalog', tr(tr('Saved.'))));
-  }, 'admin');
+  });
 
   // ---------- users ----------
   route('GET', '/users', async (c) => {
@@ -402,14 +402,14 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
       <td><select form="u${u.id}" name="role" style="width:100px"><option value="staff" ${u.role === 'staff' ? raw('selected') : ''}>${tr("staff")}</option><option value="admin" ${u.role === 'admin' ? raw('selected') : ''}>${tr("admin")}</option></select></td>
       <td><select form="u${u.id}" name="active" style="width:90px"><option value="1" ${u.active ? raw('selected') : ''}>${tr("yes")}</option><option value="0" ${u.active ? '' : raw('selected')}>${tr("no")}</option></select></td>
       <td><input form="u${u.id}" name="password" type="password" minlength="8" autocomplete="new-password"></td><td><button form="u${u.id}" class="sec">${tr("Save")}</button></td></tr>`)}</table>${us.map((u) => html`<form id="u${u.id}" method="post" action="/users/${u.id}"></form>`)}</div>`);
-  }, 'admin');
+  });
   route('POST', '/users', async (c) => {
     const u = c.body.get('username')?.trim(), p = c.body.get('password') || '', r = c.body.get('role') === 'admin' ? 'admin' : 'staff';
     if (!u || p.length < 8) return redirect(c.res, flashTo('/users', tr(tr('Username and 8+ character password required.')), true));
     try { await db.prepare('INSERT INTO users(username,pass_hash,role) VALUES(?,?,?)').run(u, hashPassword(p), r); }
     catch { return redirect(c.res, flashTo('/users', tr(tr('That username already exists.')), true)); }
     redirect(c.res, flashTo('/users', tr(tr('User added.'))));
-  }, 'admin');
+  });
   route('POST', '/users/:id', async (c) => {
     const id = parseInt(c.params.id), role = c.body.get('role') === 'admin' ? 'admin' : 'staff', active = c.body.get('active') === '0' ? 0 : 1, p = c.body.get('password') || '';
     if (id === c.user.id && (role !== 'admin' || !active)) return redirect(c.res, flashTo('/users', tr(tr("You can't demote or deactivate yourself.")), true));
@@ -420,7 +420,7 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
       if (!active || p) await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
     });
     redirect(c.res, flashTo('/users', tr(tr('Saved.'))));
-  }, 'admin');
+  });
 
   // ---------- dispatcher ----------
   const server = http.createServer((req, res) => {
