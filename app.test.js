@@ -182,7 +182,7 @@ test('remaining balance for boost', async () => {
   assert.equal((await call('s', 'POST', '/boost/deposit', { total: '1000' })).status, 403);
   assert.match((await call('a', 'POST', '/boost/deposit', { total: 'abc' })).loc, /err=/);
   assert.match((await call('a', 'POST', '/boost/deposit', { total: '1000' })).loc, /ok=/);
-  const spent = app.db.prepare('SELECT coalesce(sum(amount_cents),0) t FROM boost_spends').get().t;
+  const spent = (await app.db.prepare('SELECT coalesce(sum(amount_cents),0) t FROM boost_spends').get()).t;
   const exp = '$' + ((100000 - spent) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 });
   const home = (await call('a', 'GET', '/')).text;
   assert.ok(home.includes(exp), 'expected ' + exp);
@@ -195,12 +195,12 @@ test('remaining balance for boost', async () => {
 test('boost spending amount can be edited (admin only), entries cannot be deleted', async () => {
   const page = (await call('a', 'GET', '/boost')).text;
   assert.doesNotMatch(page, /\/delete/); assert.doesNotMatch(page, /Delete/);
-  const id = app.db.prepare('SELECT id FROM boost_spends ORDER BY id LIMIT 1').get().id;
+  const id = (await app.db.prepare('SELECT id FROM boost_spends ORDER BY id LIMIT 1').get()).id;
   assert.match(page, new RegExp('action="/boost/' + id + '"'));
   assert.equal((await call('s', 'POST', '/boost/' + id, { amount: '1' })).status, 403);
   assert.match((await call('a', 'POST', '/boost/' + id, { amount: 'abc' })).loc, /err=/);
   assert.match((await call('a', 'POST', '/boost/' + id, { amount: '12.34' })).loc, /ok=/);
-  assert.equal(app.db.prepare('SELECT amount_cents a FROM boost_spends WHERE id=?').get(id).a, 1234);
+  assert.equal((await app.db.prepare('SELECT amount_cents a FROM boost_spends WHERE id=?').get(id)).a, 1234);
   for (const m of ['POST', 'PUT', 'DELETE']) assert.equal((await call('a', m, '/boost/1/delete')).status, 404);
 });
 

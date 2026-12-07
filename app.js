@@ -6,6 +6,7 @@ import { rangePicker } from './picker.js';
 import { tr, runWithLang, DEFAULT_LANG } from './i18n.js';
 
 const DAY = 86400000;
+const TZ = process.env.SHOP_TZ || (process.env.VERCEL ? 'Asia/Phnom_Penh' : undefined);
 const SHOP_NAME = process.env.SHOP_NAME || 'Smart Tv Cambodia';
 const SHOP_ADDRESS = process.env.SHOP_ADDRESS ?? 'Phnom Penh, Cambodia';
 const SHOP_PHONE = process.env.SHOP_PHONE || '';
@@ -32,30 +33,31 @@ html[lang=km] .rc-sub,html[lang=km] .rc-k,html[lang=km] .rc-stamp{letter-spacing
 @media print{.rc{border:0;border-radius:0;padding:0;max-width:none}main{padding:0}@page{margin:14mm}}
 `;
 
-export function createApp(dbPath) {
-  const db = openDb(dbPath);
+export function createApp(dbPath, authToken) {
+  if (!dbPath) throw new Error('Database not configured: set TURSO_DATABASE_URL (and TURSO_AUTH_TOKEN).');
+  const db = openDb(dbPath, authToken);
   const routes = [];
   const route = (method, path, handler, role) => routes.push({ method, re: new RegExp('^' + path.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, role });
   const attempts = new Map(); // ip -> {n, until}
 
   // ---------- helpers ----------
   // Profit = paid sales - boost spending (no TV cost price is stored). Voided sales excluded.
-  const monthlyFigures = () => {
+  const monthlyFigures = async () => {
     const m = new Map(); const get = (k) => m.get(k) || m.set(k, { m: k, n: 0, sales: 0, paid: 0, boost: 0 }).get(k);
-    for (const r of db.prepare(`SELECT strftime('%Y-%m',created_at) m, count(*) n, sum(total_cents) t, sum(CASE WHEN paid=1 THEN total_cents ELSE 0 END) p FROM sales WHERE voided_at IS NULL GROUP BY m`).all()) Object.assign(get(r.m), { n: r.n, sales: r.t, paid: r.p });
-    for (const r of db.prepare(`SELECT strftime('%Y-%m',spent_on) m, sum(amount_cents) t FROM boost_spends GROUP BY m`).all()) get(r.m).boost = r.t;
+    for (const r of await db.prepare(`SELECT strftime('%Y-%m',created_at) m, count(*) n, sum(total_cents) t, sum(CASE WHEN paid=1 THEN total_cents ELSE 0 END) p FROM sales WHERE voided_at IS NULL GROUP BY m`).all()) Object.assign(get(r.m), { n: r.n, sales: r.t, paid: r.p });
+    for (const r of await db.prepare(`SELECT strftime('%Y-%m',spent_on) m, sum(amount_cents) t FROM boost_spends GROUP BY m`).all()) get(r.m).boost = r.t;
     return [...m.values()].map((x) => ({ ...x, profit: x.paid - x.boost })).sort((p, q) => q.m.localeCompare(p.m));
   };
   // Boost total price (one boost): null when not set. Remaining = total - ALL boost spending.
-  const boostTotal = () => { const r = db.prepare("SELECT value FROM settings WHERE key='boost_total_cents'").get(); return r ? Number(r.value) : null; };
-  const boostSpentAll = () => db.prepare('SELECT coalesce(sum(amount_cents),0) t FROM boost_spends').get().t;
-  const thisMonth = () => new Date().toLocaleDateString('en-CA').slice(0, 7);
+  const boostTotal = async () => { const r = await db.prepare("SELECT value FROM settings WHERE key='boost_total_cents'").get(); return r ? Number(r.value) : null; };
+  const boostSpentAll = async () => (await db.prepare('SELECT coalesce(sum(amount_cents),0) t FROM boost_spends').get()).t;
+  const thisMonth = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ }).slice(0, 7);
 
   const cookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).map((c) => c.split('=')).find(([k]) => k === name)?.[1];
-  const userFor = (req) => {
+  const userFor = async (req) => {
     const t = cookie(req, 'sid');
     if (!t) return null;
-    return db.prepare(`SELECT u.id,u.username,u.role FROM sessions s JOIN users u ON u.id=s.user_id
+    return await db.prepare(`SELECT u.id,u.username,u.role FROM sessions s JOIN users u ON u.id=s.user_id
       WHERE s.token=? AND s.expires_at>? AND u.active=1`).get(t, Date.now()) || null;
   };
   const send = (res, status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', ...headers }); res.end(String(body)); };
@@ -66,10 +68,10 @@ export function createApp(dbPath) {
     let d = ''; req.on('data', (ch) => { d += ch; if (d.length > 200_000) { no(new Error('too large')); req.destroy(); } });
     req.on('end', () => ok(new URLSearchParams(d))); req.on('error', no);
   });
-  const needsSetup = () => !db.prepare('SELECT 1 FROM users LIMIT 1').get();
-  const startSession = (res, userId) => {
+  const needsSetup = async () => !await db.prepare('SELECT 1 FROM users LIMIT 1').get();
+  const startSession = async (res, userId) => {
     const token = randomBytes(32).toString('hex');
-    db.prepare('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)').run(token, userId, Date.now() + 7 * DAY);
+    await db.prepare('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)').run(token, userId, Date.now() + 7 * DAY);
     return { 'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${7 * 86400}` };
   };
   const methodOptions = (sel) => METHODS.map((m) => html`<option value="${m}" ${m === sel ? raw('selected') : ''}>${tr(m)}</option>`);
@@ -77,7 +79,7 @@ export function createApp(dbPath) {
   const payTag = (s) => s.voided_at ? html`<span class="tag v">${tr("VOID")}</span>` : s.paid ? html`<span class="tag p">${tr("paid")}</span>` : html`<span class="tag u">${tr("unpaid")}</span>`;
 
   // ---------- language ----------
-  route('GET', '/lang', (c) => {
+  route('GET', '/lang', async (c) => {
     const set = c.url.searchParams.get('set') === 'en' ? 'en' : 'km';
     let back = '/';
     try { const r = new URL(c.req.headers.referer || ''); if (r.host === c.req.headers.host) back = r.pathname + r.search; } catch {}
@@ -85,30 +87,30 @@ export function createApp(dbPath) {
   });
 
   // ---------- auth ----------
-  route('GET', '/setup', (c) => needsSetup() ? page(c, tr('Setup'), html`<div class="card" style="max-width:420px;margin:auto"><h1>${tr("Create admin account")}</h1>
+  route('GET', '/setup', async (c) => await needsSetup() ? page(c, tr('Setup'), html`<div class="card" style="max-width:420px;margin:auto"><h1>${tr("Create admin account")}</h1>
     <form method="post"><label>${tr("Username")}</label><input name="username" required autofocus><label>${tr("Password (min 8 chars)")}</label><input type="password" name="password" minlength="8" required><br><br><button>${tr("Create admin")}</button></form></div>`) : redirect(c.res, '/'));
   route('POST', '/setup', async (c) => {
-    if (!needsSetup()) return redirect(c.res, '/');
+    if (!await needsSetup()) return redirect(c.res, '/');
     const u = c.body.get('username')?.trim(), p = c.body.get('password') || '';
     if (!u || p.length < 8) return redirect(c.res, flashTo('/setup', tr(tr('Username and a password of 8+ characters are required.')), true));
-    const id = Number(db.prepare("INSERT INTO users(username,pass_hash,role) VALUES(?,?,'admin')").run(u, hashPassword(p)).lastInsertRowid);
-    redirect(c.res, '/', startSession(c.res, id));
+    const id = Number((await db.prepare("INSERT INTO users(username,pass_hash,role) VALUES(?,?,'admin')").run(u, hashPassword(p))).lastInsertRowid);
+    redirect(c.res, '/', await startSession(c.res, id));
   });
-  route('GET', '/login', (c) => needsSetup() ? redirect(c.res, '/setup') : page(c, tr('Log in'), html`<div class="card" style="max-width:380px;margin:auto"><h1>${tr("Log in")}</h1>
+  route('GET', '/login', async (c) => await needsSetup() ? redirect(c.res, '/setup') : page(c, tr('Log in'), html`<div class="card" style="max-width:380px;margin:auto"><h1>${tr("Log in")}</h1>
     <form method="post"><label>${tr("Username")}</label><input name="username" required autofocus autocomplete="username"><label>${tr("Password")}</label><input type="password" name="password" required autocomplete="current-password"><br><br><button>${tr("Log in")}</button></form></div>`));
-  route('POST', '/login', (c) => {
-    const ip = c.req.socket.remoteAddress, a = attempts.get(ip);
+  route('POST', '/login', async (c) => {
+    const ip = (c.req.headers['x-forwarded-for'] || '').split(',')[0].trim() || c.req.socket.remoteAddress, a = attempts.get(ip);
     if (a && a.n >= 5 && a.until > Date.now()) return redirect(c.res, flashTo('/login', tr(tr('Too many attempts. Wait a minute.')), true));
-    const u = db.prepare('SELECT * FROM users WHERE username=? AND active=1').get(c.body.get('username') || '');
+    const u = await db.prepare('SELECT * FROM users WHERE username=? AND active=1').get(c.body.get('username') || '');
     if (!u || !checkPassword(c.body.get('password') || '', u.pass_hash)) {
       attempts.set(ip, { n: (a && a.until > Date.now() ? a.n : 0) + 1, until: Date.now() + 60000 });
       return redirect(c.res, flashTo('/login', tr(tr('Wrong username or password.')), true));
     }
     attempts.delete(ip);
-    redirect(c.res, '/', startSession(c.res, u.id));
+    redirect(c.res, '/', await startSession(c.res, u.id));
   });
-  route('POST', '/logout', (c) => {
-    const t = cookie(c.req, 'sid'); if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t);
+  route('POST', '/logout', async (c) => {
+    const t = cookie(c.req, 'sid'); if (t) await db.prepare('DELETE FROM sessions WHERE token=?').run(t);
     redirect(c.res, '/login', { 'Set-Cookie': 'sid=; Max-Age=0; Path=/' });
   }, 'any');
 
@@ -121,18 +123,18 @@ export function createApp(dbPath) {
     if (/^\d{4}-\d\d-\d\d$/.test(to)) { where.push('date(s.created_at)<=?'); args.push(to); }
     return { where: where.length ? 'WHERE ' + where.join(' AND ') : '', args, q, from, to };
   }
-  route('GET', '/', (c) => {
+  route('GET', '/', async (c) => {
     const f = filterSales(c.url);
-    const rows = db.prepare(`SELECT s.*, c.name cname, c.phone, u.username,
+    const rows = await db.prepare(`SELECT s.*, c.name cname, c.phone, u.username,
       (SELECT group_concat(label||' ×'||qty, ', ') FROM sale_items WHERE sale_id=s.id) items
       FROM sales s JOIN customers c ON c.id=s.customer_id JOIN users u ON u.id=s.user_id ${f.where} ORDER BY s.id DESC LIMIT 200`).all(...f.args);
-    const agg = db.prepare(`SELECT count(*) n, coalesce(sum(s.total_cents),0) t, coalesce(sum(CASE WHEN s.paid=0 THEN s.total_cents END),0) owed, coalesce(sum(CASE WHEN s.paid=1 THEN s.total_cents END),0) paid
+    const agg = await db.prepare(`SELECT count(*) n, coalesce(sum(s.total_cents),0) t, coalesce(sum(CASE WHEN s.paid=0 THEN s.total_cents END),0) owed, coalesce(sum(CASE WHEN s.paid=1 THEN s.total_cents END),0) paid
       FROM sales s JOIN customers c ON c.id=s.customer_id ${f.where ? f.where + ' AND' : 'WHERE'} s.voided_at IS NULL`).get(...f.args);
     const bw = [], ba = [];
     if (f.from) { bw.push('spent_on>=?'); ba.push(f.from); } if (f.to) { bw.push('spent_on<=?'); ba.push(f.to); }
-    const boost = c.user.role === 'admin' ? db.prepare(`SELECT coalesce(sum(amount_cents),0) t FROM boost_spends ${bw.length ? 'WHERE ' + bw.join(' AND ') : ''}`).get(...ba).t : null;
-    const bt = c.user.role === 'admin' ? boostTotal() : null, remaining = bt == null ? null : bt - boostSpentAll();
-    const mp = c.user.role === 'admin' ? (monthlyFigures().find((x) => x.m === thisMonth())?.profit ?? 0) : null;
+    const boost = c.user.role === 'admin' ? (await db.prepare(`SELECT coalesce(sum(amount_cents),0) t FROM boost_spends ${bw.length ? 'WHERE ' + bw.join(' AND ') : ''}`).get(...ba)).t : null;
+    const bt = c.user.role === 'admin' ? await boostTotal() : null, remaining = bt == null ? null : bt - await boostSpentAll();
+    const mp = c.user.role === 'admin' ? ((await monthlyFigures()).find((x) => x.m === thisMonth())?.profit ?? 0) : null;
     page(c, tr('Sales'), html`<h1>${tr("Sales")}</h1>
     <div class="row" style="margin-bottom:16px">
       <div class="card" style="margin:0"><div class="mut">${tr("Total sales amount")}</div><div style="font-size:24px;font-weight:700">${money(agg.t)}</div></div>
@@ -154,9 +156,9 @@ export function createApp(dbPath) {
   }, 'any');
 
   // ---------- new sale ----------
-  const tvList = () => db.prepare('SELECT * FROM tvs WHERE active=1 ORDER BY brand,model').all();
-  function saleForm(c, form = {}, error) {
-    const tvs = tvList().map((t) => ({ id: t.id, label: tvLabel(t), price: (t.price_cents / 100).toFixed(2) }));
+  const tvList = async () => await db.prepare('SELECT * FROM tvs WHERE active=1 ORDER BY brand,model').all();
+  async function saleForm(c, form = {}, error) {
+    const tvs = (await tvList()).map((t) => ({ id: t.id, label: tvLabel(t), price: (t.price_cents / 100).toFixed(2) }));
     const init = JSON.stringify({ tvs, lines: form.lines || [{}] }).replace(/</g, '\\u003c');
     page(c, tr('New sale'), html`<h1>${tr("New sale")}</h1>${tvs.length ? '' : html`<div class="err">${tr('The catalog is empty.')} ${c.user.role === 'admin' ? html`<a href="/catalog">${tr("Add TV models first.")}</a>` : tr(tr('Ask an admin to add TV models.'))}</div>`}
     <style>.cb{position:relative}.cb-list{position:absolute;left:0;right:0;top:100%;z-index:30;background:#fff;border:1px solid #cbd1db;border-radius:8px;max-height:240px;overflow:auto;box-shadow:0 8px 24px rgba(16,24,40,.15);margin-top:2px}.cb-o{padding:8px 10px;cursor:pointer}.cb-o.on,.cb-o:hover{background:#e8efff}.cb-none{padding:8px 10px;color:var(--mut)}</style>
@@ -214,39 +216,39 @@ try{const r=await fetch('/api/customer?phone='+encodeURIComponent(p));const c=aw
 if(c){document.getElementById('cname').value=c.name;document.getElementById('addr').value=c.address;i.textContent='${tr("Existing customer found.")}'}else i.textContent='${tr("New customer.")}'}catch(_){}});
 `)}</script>`);
   }
-  route('GET', '/sales/new', (c) => saleForm(c), 'any');
-  route('POST', '/sales/new', (c) => {
+  route('GET', '/sales/new', async (c) => await saleForm(c), 'any');
+  route('POST', '/sales/new', async (c) => {
     const g = (k) => c.body.getAll(k);
     const lines = g('tv_id').map((tv, i) => ({ tv_id: tv, qty: g('qty')[i], unit: g('unit')[i], discount: g('discount')[i], serials: g('serials')[i] || '' }));
     const form = { phone: c.body.get('phone'), name: c.body.get('name'), address: c.body.get('address'), method: c.body.get('method'), paid: c.body.get('paid'), lines };
     try {
-      const id = createSale(db, {
+      const id = await createSale(db, {
         userId: c.user.id, method: form.method, paid: form.paid !== '0',
         customer: form,
         items: lines.map((l) => ({ tv_id: parseInt(l.tv_id) || 0, qty: /^\d+$/.test(l.qty) ? parseInt(l.qty) : 0, unit_cents: parseMoney(l.unit), discount_cents: parseMoney(l.discount || '0'), serials: l.serials.split(/[\r\n,]+/) })),
       });
       redirect(c.res, flashTo(`/sales/${id}`, tr('Sale #{0} created.', id)));
-    } catch (e) { if (e instanceof ValidationError) return saleForm(c, form, tr(e.tpl, ...e.args)); throw e; }
+    } catch (e) { if (e instanceof ValidationError) return await saleForm(c, form, tr(e.tpl, ...e.args)); throw e; }
   }, 'any');
-  route('GET', '/api/customer', (c) => {
-    const r = db.prepare('SELECT name,address,email FROM customers WHERE phone=?').get((c.url.searchParams.get('phone') || '').trim());
+  route('GET', '/api/customer', async (c) => {
+    const r = await db.prepare('SELECT name,address,email FROM customers WHERE phone=?').get((c.url.searchParams.get('phone') || '').trim());
     send(c.res, 200, JSON.stringify(r || null), { 'Content-Type': 'application/json' });
   }, 'any');
 
   // ---------- sale detail / void / receipt ----------
-  const loadSale = (id) => {
-    const s = db.prepare(`SELECT s.*, c.name cname, c.phone, c.address, c.email, u.username, vu.username vname
+  const loadSale = async (id) => {
+    const s = await db.prepare(`SELECT s.*, c.name cname, c.phone, c.address, c.email, u.username, vu.username vname
       FROM sales s JOIN customers c ON c.id=s.customer_id JOIN users u ON u.id=s.user_id LEFT JOIN users vu ON vu.id=s.voided_by WHERE s.id=?`).get(id);
     if (!s) return null;
-    s.items = db.prepare('SELECT * FROM sale_items WHERE sale_id=? ORDER BY id').all(id).map((it) => ({ ...it, serials: db.prepare('SELECT serial FROM serials WHERE item_id=? ORDER BY id').all(it.id).map((r) => r.serial) }));
+    s.items = await Promise.all((await db.prepare('SELECT * FROM sale_items WHERE sale_id=? ORDER BY id').all(id)).map(async (it) => ({ ...it, serials: (await db.prepare('SELECT serial FROM serials WHERE item_id=? ORDER BY id').all(it.id)).map((r) => r.serial) })));
     return s;
   };
   const itemsTable = (s) => html`<div class="tw"><table><tr><th>${tr("Item")}</th><th>${tr("Serials")}</th><th class="n">${tr("Qty")}</th><th class="n">${tr("Unit")}</th><th class="n">${tr("Discount")}</th><th class="n">${tr("Line")}</th></tr>
     ${s.items.map((it) => html`<tr><td>${it.label}</td><td>${it.serials.join(', ')}</td><td class="n">${it.qty}</td><td class="n">${money(it.unit_cents)}</td><td class="n">${money(it.discount_cents)}</td><td class="n">${money(lineTotal(it))}</td></tr>`)}
     </table></div><div class="tot">${tr("Total:")} ${money(s.total_cents)}</div>`;
   const notFound = (c) => page(c, tr('Not found'), html`<h1>${tr("Not found")}</h1>`, { status: 404 });
-  route('GET', '/sales/:id', (c) => {
-    const s = loadSale(c.params.id); if (!s) return notFound(c);
+  route('GET', '/sales/:id', async (c) => {
+    const s = await loadSale(c.params.id); if (!s) return notFound(c);
     page(c, tr('Sale #{0}', s.id), html`<h1>Sale #${s.id} ${payTag(s)}</h1>
     <div class="card"><div class="row"><div><b>${s.cname}</b><div class="mut">${s.phone}</div><div class="mut">${s.address}</div></div>
     <div>${s.created_at}<div class="mut">${tr("by")} ${s.username} · ${tr(s.method)}</div></div></div></div>
@@ -255,12 +257,12 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     <a class="btn" href="/">${tr("Home")}</a> <a class="btn sec" href="/sales/${s.id}/receipt">${tr("Receipt")}</a>
     ${c.user.role === 'admin' && !s.voided_at ? html`<form method="post" action="/sales/${s.id}/void" class="card inline" style="margin-top:16px"><div><label>${tr("Void reason (required)")}</label><input name="reason" required></div><button class="bad" onclick="return confirm(${JSON.stringify(tr('Void this sale? This cannot be undone.'))})">${tr("Void sale")}</button></form>` : ''}`);
   }, 'any');
-  route('POST', '/sales/:id/void', (c) => {
-    try { voidSale(db, parseInt(c.params.id), c.user.id, c.body.get('reason')); redirect(c.res, flashTo(`/sales/${c.params.id}`, tr(tr('Sale voided.')))); }
+  route('POST', '/sales/:id/void', async (c) => {
+    try { await voidSale(db, parseInt(c.params.id), c.user.id, c.body.get('reason')); redirect(c.res, flashTo(`/sales/${c.params.id}`, tr(tr('Sale voided.')))); }
     catch (e) { if (e instanceof ValidationError) return redirect(c.res, flashErr(`/sales/${c.params.id}`, e)); throw e; }
   }, 'admin');
-  route('GET', '/sales/:id/receipt', (c) => {
-    const s = loadSale(c.params.id); if (!s) return notFound(c);
+  route('GET', '/sales/:id/receipt', async (c) => {
+    const s = await loadSale(c.params.id); if (!s) return notFound(c);
     const subtotal = s.items.reduce((t, it) => t + it.qty * it.unit_cents, 0), disc = s.items.reduce((t, it) => t + it.discount_cents, 0);
     const stamp = s.voided_at ? html`<div class="rc-stamp v">${tr('VOID')}</div>` : s.paid ? html`<div class="rc-stamp p">${tr('paid')}</div>` : html`<div class="rc-stamp u">${tr('unpaid')}</div>`;
     page(c, tr('Receipt #{0}', s.id), html`<style>${raw(RECEIPT_CSS)}</style>
@@ -288,7 +290,7 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
   }, 'any');
 
   // ---------- reports ----------
-  route('GET', '/reports', (c) => {
+  route('GET', '/reports', async (c) => {
     const isDate = (s) => /^\d{4}-\d\d-\d\d$/.test(s || '');
     const monthRange = (m) => { const [y, mo] = m.split('-').map(Number); return [`${m}-01`, `${m}-${String(new Date(y, mo, 0).getDate()).padStart(2, '0')}`]; };
     const q = c.url.searchParams, legacy = /^\d{4}-\d\d$/.test(q.get('month') || '') ? monthRange(q.get('month')) : null;
@@ -297,9 +299,9 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     if (from > to) [from, to] = [to, from];
     const rangeLabel = from === to ? from : `${from} → ${to}`;
     const ok = 'voided_at IS NULL';
-    const daily = db.prepare(`SELECT date(created_at) d, count(*) n, sum(total_cents) t FROM sales WHERE ${ok} AND date(created_at) BETWEEN ? AND ? GROUP BY d ORDER BY d`).all(from, to);
-    const monthly = monthlyFigures().slice(0, 12);
-    const top = db.prepare(`SELECT i.label, sum(i.qty) q, sum(i.qty*i.unit_cents-i.discount_cents) t FROM sale_items i JOIN sales s ON s.id=i.sale_id
+    const daily = await db.prepare(`SELECT date(created_at) d, count(*) n, sum(total_cents) t FROM sales WHERE ${ok} AND date(created_at) BETWEEN ? AND ? GROUP BY d ORDER BY d`).all(from, to);
+    const monthly = (await monthlyFigures()).slice(0, 12);
+    const top = await db.prepare(`SELECT i.label, sum(i.qty) q, sum(i.qty*i.unit_cents-i.discount_cents) t FROM sale_items i JOIN sales s ON s.id=i.sale_id
       WHERE s.${ok} AND date(s.created_at) BETWEEN ? AND ? GROUP BY i.tv_id ORDER BY q DESC, t DESC LIMIT 10`).all(from, to);
     const sum = daily.reduce((a, r) => a + r.t, 0);
     page(c, tr('Reports'), html`<h1>${tr("Reports")}</h1><p class="mut">${tr("Voided sales are excluded.")}</p>
@@ -312,10 +314,10 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     ${monthly.map((r) => html`<tr><td><a href="/reports?from=${monthRange(r.m)[0]}&to=${monthRange(r.m)[1]}">${r.m}</a></td><td class="n">${r.n}</td><td class="n">${money(r.sales)}</td><td class="n">${money(r.paid)}</td><td class="n">${money(r.boost)}</td><td class="n"><b>${money(r.profit)}</b></td></tr>`)}</table></div></div>`);
   }, 'admin');
 
-  route('GET', '/export.csv', (c) => {
+  route('GET', '/export.csv', async (c) => {
     const f = filterSales(c.url);
     const cell = (v) => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const rows = db.prepare(`SELECT s.id, s.created_at, c.name, c.phone, i.label, i.qty, i.unit_cents, i.discount_cents, s.method, s.paid, s.voided_at, s.void_reason, u.username,
+    const rows = await db.prepare(`SELECT s.id, s.created_at, c.name, c.phone, i.label, i.qty, i.unit_cents, i.discount_cents, s.method, s.paid, s.voided_at, s.void_reason, u.username,
       (SELECT group_concat(serial,' ') FROM serials WHERE item_id=i.id) serials
       FROM sales s JOIN customers c ON c.id=s.customer_id JOIN users u ON u.id=s.user_id JOIN sale_items i ON i.sale_id=s.id ${f.where} ORDER BY s.id, i.id`).all(...f.args);
     const out = [['sale_id', 'date', 'customer', 'phone', 'item', 'qty', 'unit_price', 'discount', 'line_total', 'serials', 'method', 'paid', 'void', 'void_reason', 'staff']].concat(
@@ -324,12 +326,12 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
   }, 'admin');
 
   // ---------- boost spending ----------
-  route('GET', '/boost', (c) => {
-    const rows = db.prepare('SELECT b.*, u.username FROM boost_spends b JOIN users u ON u.id=b.user_id ORDER BY spent_on DESC, b.id DESC LIMIT 500').all();
-    const total = db.prepare('SELECT coalesce(sum(amount_cents),0) t FROM boost_spends').get().t;
-    const bt = boostTotal();
+  route('GET', '/boost', async (c) => {
+    const rows = await db.prepare('SELECT b.*, u.username FROM boost_spends b JOIN users u ON u.id=b.user_id ORDER BY spent_on DESC, b.id DESC LIMIT 500').all();
+    const total = (await db.prepare('SELECT coalesce(sum(amount_cents),0) t FROM boost_spends').get()).t;
+    const bt = await boostTotal();
     page(c, tr('Boost management'), html`<script>function boostEdit(b,on){var r=b.closest('tr');r.querySelectorAll('.bview').forEach(function(e){e.hidden=on});var f=r.querySelector('.bedit');f.hidden=!on;f.style.display=on?'flex':'none';if(on)f.amount.focus()}</script><h1>${tr("Boost management")}</h1>
-    <div class="card inline"><div><label>${tr("Date")}</label><input type="date" name="date" form="boostform" value="${new Date().toLocaleDateString('en-CA')}" required></div></div>
+    <div class="card inline"><div><label>${tr("Date")}</label><input type="date" name="date" form="boostform" value="${new Date().toLocaleDateString('en-CA', { timeZone: TZ })}" required></div></div>
     <form method="post" action="/boost/deposit" class="card bform"><label>${tr("Deposit boost money ($)")}</label>
     <div class="row"><input name="total" inputmode="decimal" placeholder="0.00" required><button>${tr("Deposit")}</button></div>
     <div class="sum">${bt == null ? tr("No boost money deposited yet.") : html`${tr("Total deposited")}: <b>${money(bt)}</b> · ${tr("Remaining balance for boost")}: <b>${money(bt - total)}</b>`}</div></form>
@@ -342,31 +344,31 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
     <tr><td><b>${tr("Total boost spending")}</b></td><td class="n"><b>${money(total)}</b></td><td></td><td></td></tr></table>
     ${rows.length ? '' : html`<p class="mut">${tr("No boost spending yet.")}</p>`}</div>`);
   }, 'admin');
-  route('POST', '/boost', (c) => {
+  route('POST', '/boost', async (c) => {
     const amt = parseMoney(c.body.get('amount')), date = c.body.get('date') || '';
     if (amt == null || !/^\d{4}-\d\d-\d\d$/.test(date)) return redirect(c.res, flashTo('/boost', tr(tr('Enter a date and a valid price.')), true));
-    db.prepare('INSERT INTO boost_spends(spent_on,note,amount_cents,user_id) VALUES(?,?,?,?)').run(date, (c.body.get('note') || '').trim().slice(0, 200), amt, c.user.id);
+    await db.prepare('INSERT INTO boost_spends(spent_on,note,amount_cents,user_id) VALUES(?,?,?,?)').run(date, (c.body.get('note') || '').trim().slice(0, 200), amt, c.user.id);
     redirect(c.res, flashTo('/boost', tr(tr('Boost spending added.'))));
   }, 'admin');
-  route('POST', '/boost/deposit', (c) => {
+  route('POST', '/boost/deposit', async (c) => {
     const raw_ = (c.body.get('total') || '').trim();
     if (raw_ === '') return redirect(c.res, flashTo('/boost', tr('Invalid price.'), true));
     const v = parseMoney(raw_);
     if (v == null) return redirect(c.res, flashTo('/boost', tr('Invalid price.'), true));
     // Entered amount is added to the existing boost total (top-up), raising the remaining balance.
-    db.prepare("INSERT INTO settings(key,value) VALUES('boost_total_cents',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String((boostTotal() || 0) + v));
+    await db.prepare("INSERT INTO settings(key,value) VALUES('boost_total_cents',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String((await boostTotal() || 0) + v));
     redirect(c.res, flashTo('/boost', tr('Deposited.')));
   }, 'admin');
-  route('POST', '/boost/:id', (c) => {
+  route('POST', '/boost/:id', async (c) => {
     const amt = parseMoney(c.body.get('amount'));
     if (amt == null) return redirect(c.res, flashTo('/boost', tr('Invalid price.'), true));
-    db.prepare('UPDATE boost_spends SET amount_cents=? WHERE id=?').run(amt, c.params.id);
+    await db.prepare('UPDATE boost_spends SET amount_cents=? WHERE id=?').run(amt, c.params.id);
     redirect(c.res, flashTo('/boost', tr('Saved.')));
   }, 'admin');
 
   // ---------- catalog ----------
-  route('GET', '/catalog', (c) => {
-    const tvs = db.prepare('SELECT * FROM tvs ORDER BY active DESC, brand, model').all();
+  route('GET', '/catalog', async (c) => {
+    const tvs = await db.prepare('SELECT * FROM tvs ORDER BY active DESC, brand, model').all();
     page(c, tr('Catalog'), html`<h1>${tr("TV catalog")}</h1>
     <form method="post" class="card inline"><div><label>${tr("Brand")}</label><input name="brand" required></div><div><label>${tr("Model (optional)")}</label><input name="model"></div>
     <div><label>${tr("Size (inch)")}</label><input name="size" type="number" min="1" max="200" required></div><div><label>${tr("Price ($)")}</label><input name="price" inputmode="decimal" required></div><button>${tr("Add model")}</button></form>
@@ -376,22 +378,22 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
       <td><select form="c${t.id}" name="active" style="width:90px"><option value="1" ${t.active ? raw('selected') : ''}>${tr("yes")}</option><option value="0" ${t.active ? '' : raw('selected')}>${tr("no")}</option></select></td>
       <td><button form="c${t.id}" class="sec">${tr("Save")}</button></td></tr>`)}</table>${tvs.map((t) => html`<form id="c${t.id}" method="post" action="/catalog/${t.id}"></form>`)}</div>`);
   }, 'admin');
-  route('POST', '/catalog', (c) => {
+  route('POST', '/catalog', async (c) => {
     const price = parseMoney(c.body.get('price')), size = parseInt(c.body.get('size')), brand = c.body.get('brand')?.trim(), model = (c.body.get('model') || '').trim();
     if (price == null || !size || !brand) return redirect(c.res, flashTo('/catalog', tr(tr('Brand, size and a valid price are required.')), true));
-    db.prepare('INSERT INTO tvs(brand,model,size_inch,price_cents) VALUES(?,?,?,?)').run(brand, model, size, price);
+    await db.prepare('INSERT INTO tvs(brand,model,size_inch,price_cents) VALUES(?,?,?,?)').run(brand, model, size, price);
     redirect(c.res, flashTo('/catalog', tr(tr('Model added.'))));
   }, 'admin');
-  route('POST', '/catalog/:id', (c) => {
+  route('POST', '/catalog/:id', async (c) => {
     const price = parseMoney(c.body.get('price'));
     if (price == null) return redirect(c.res, flashTo('/catalog', tr(tr('Invalid price.')), true));
-    db.prepare('UPDATE tvs SET price_cents=?, active=? WHERE id=?').run(price, c.body.get('active') === '0' ? 0 : 1, c.params.id);
+    await db.prepare('UPDATE tvs SET price_cents=?, active=? WHERE id=?').run(price, c.body.get('active') === '0' ? 0 : 1, c.params.id);
     redirect(c.res, flashTo('/catalog', tr(tr('Saved.'))));
   }, 'admin');
 
   // ---------- users ----------
-  route('GET', '/users', (c) => {
-    const us = db.prepare('SELECT * FROM users ORDER BY username').all();
+  route('GET', '/users', async (c) => {
+    const us = await db.prepare('SELECT * FROM users ORDER BY username').all();
     page(c, tr('Users'), html`<h1>${tr("Users")}</h1>
     <form method="post" class="card inline"><div><label>${tr("Username")}</label><input name="username" required></div><div><label>${tr("Password (8+)")}</label><input name="password" type="password" minlength="8" required></div>
     <div><label>${tr("Role")}</label><select name="role"><option value="staff">${tr("staff")}</option><option value="admin">${tr("admin")}</option></select></div><button>${tr("Add user")}</button></form>
@@ -401,21 +403,21 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
       <td><select form="u${u.id}" name="active" style="width:90px"><option value="1" ${u.active ? raw('selected') : ''}>${tr("yes")}</option><option value="0" ${u.active ? '' : raw('selected')}>${tr("no")}</option></select></td>
       <td><input form="u${u.id}" name="password" type="password" minlength="8" autocomplete="new-password"></td><td><button form="u${u.id}" class="sec">${tr("Save")}</button></td></tr>`)}</table>${us.map((u) => html`<form id="u${u.id}" method="post" action="/users/${u.id}"></form>`)}</div>`);
   }, 'admin');
-  route('POST', '/users', (c) => {
+  route('POST', '/users', async (c) => {
     const u = c.body.get('username')?.trim(), p = c.body.get('password') || '', r = c.body.get('role') === 'admin' ? 'admin' : 'staff';
     if (!u || p.length < 8) return redirect(c.res, flashTo('/users', tr(tr('Username and 8+ character password required.')), true));
-    try { db.prepare('INSERT INTO users(username,pass_hash,role) VALUES(?,?,?)').run(u, hashPassword(p), r); }
+    try { await db.prepare('INSERT INTO users(username,pass_hash,role) VALUES(?,?,?)').run(u, hashPassword(p), r); }
     catch { return redirect(c.res, flashTo('/users', tr(tr('That username already exists.')), true)); }
     redirect(c.res, flashTo('/users', tr(tr('User added.'))));
   }, 'admin');
-  route('POST', '/users/:id', (c) => {
+  route('POST', '/users/:id', async (c) => {
     const id = parseInt(c.params.id), role = c.body.get('role') === 'admin' ? 'admin' : 'staff', active = c.body.get('active') === '0' ? 0 : 1, p = c.body.get('password') || '';
     if (id === c.user.id && (role !== 'admin' || !active)) return redirect(c.res, flashTo('/users', tr(tr("You can't demote or deactivate yourself.")), true));
     if (p && p.length < 8) return redirect(c.res, flashTo('/users', tr(tr('Password must be 8+ characters.')), true));
-    tx(db, () => {
-      db.prepare('UPDATE users SET role=?, active=? WHERE id=?').run(role, active, id);
-      if (p) db.prepare('UPDATE users SET pass_hash=? WHERE id=?').run(hashPassword(p), id);
-      if (!active || p) db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+    await tx(db, async (db) => {
+      await db.prepare('UPDATE users SET role=?, active=? WHERE id=?').run(role, active, id);
+      if (p) await db.prepare('UPDATE users SET pass_hash=? WHERE id=?').run(hashPassword(p), id);
+      if (!active || p) await db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
     });
     redirect(c.res, flashTo('/users', tr(tr('Saved.'))));
   }, 'admin');
@@ -430,10 +432,10 @@ if(c){document.getElementById('cname').value=c.name;document.getElementById('add
       const url = new URL(req.url, 'http://x');
       const r = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
       if (!r) return send(res, 404, layout({ title: tr('Not found'), body: html`<h1>${tr("Not found")}</h1>` }));
-      const c = { req, res, url, params: url.pathname.match(r.re).groups || {}, user: userFor(req), body: null };
+      const c = { req, res, url, params: url.pathname.match(r.re).groups || {}, user: await userFor(req), body: null };
       const open = ['/login', '/setup'].includes(url.pathname) || (url.pathname === '/lang' && req.method === 'GET');
       if (!open) {
-        if (needsSetup()) return redirect(res, '/setup');
+        if (await needsSetup()) return redirect(res, '/setup');
         if (!c.user) return redirect(res, '/login');
         if (r.role === 'admin' && c.user.role !== 'admin') return send(res, 403, layout({ title: tr('Forbidden'), user: c.user, body: html`<h1>${tr("Admins only")}</h1>` }));
       }
